@@ -94,6 +94,19 @@ struct MP4WriterTests {
         #expect(bytes.range(of: Data("ftab".utf8)) != nil)
     }
 
+    @Test("Chapter title clamps to the 16-bit length prefix on a character boundary")
+    func clampsLongChapterTitle() {
+        let emoji = String(repeating: "🎧", count: 40_000)  // 4 UTF-8 bytes each = 160 KB
+        let clamped = MP4TextTrackBuilder.clampedUTF8(emoji, maxBytes: Int(UInt16.max))
+        #expect(clamped.count <= Int(UInt16.max))
+        // Truncated on a character boundary → still valid UTF-8 (no split scalar).
+        #expect(String(data: clamped, encoding: .utf8) != nil)
+        // A short title is returned untouched.
+        #expect(
+            MP4TextTrackBuilder.clampedUTF8("Intro", maxBytes: Int(UInt16.max))
+                == Data("Intro".utf8))
+    }
+
     @Test("Write artwork then read back preserves image data")
     func writeAndReadArtwork() throws {
         let url = try createTestMP4WithMdat()

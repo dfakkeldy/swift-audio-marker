@@ -14,7 +14,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import Foundation
 
 /// Writes metadata and chapters to MP4/M4A/M4B files.
@@ -133,6 +132,14 @@ extension MP4Writer {
             if hasChapterMdat {
                 let originalMdatEnd = layout.mdat.offset + layout.mdat.size
                 let newMdatEnd = Int64(originalMdatEnd) + delta
+                // The chapter text track emits a 32-bit `stco`; if the audio mdat is
+                // large enough that the chapter samples land beyond 4 GB, fail loudly
+                // rather than trap on the UInt32 conversion / write a wrapped offset.
+                guard newMdatEnd + 8 <= Int64(UInt32.max) else {
+                    throw MP4Error.writeFailed(
+                        "chapter chunk offset exceeds 32-bit (audio mdat too large for the chapter stco)"
+                    )
+                }
                 let chapterMdatDataStart = UInt32(newMdatEnd + 8)  // after chapter mdat header
                 patchChapterTrackStco(
                     in: &moovData, builder: moovBuilder,
@@ -144,6 +151,11 @@ extension MP4Writer {
             // Patch chapter track stco: chapter mdat is placed after original mdat.
             if hasChapterMdat {
                 let originalMdatEnd = layout.mdat.offset + layout.mdat.size
+                guard originalMdatEnd + 8 <= UInt64(UInt32.max) else {
+                    throw MP4Error.writeFailed(
+                        "chapter chunk offset exceeds 32-bit (audio mdat too large for the chapter stco)"
+                    )
+                }
                 let chapterMdatDataStart = UInt32(originalMdatEnd + 8)
                 patchChapterTrackStco(
                     in: &moovData, builder: moovBuilder,

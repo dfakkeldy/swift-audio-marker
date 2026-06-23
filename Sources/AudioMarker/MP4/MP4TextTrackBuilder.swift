@@ -66,7 +66,9 @@ public struct MP4TextTrackBuilder: Sendable {
         var sampleData = Data()
         var sampleSizes: [UInt32] = []
         for chapter in chapters {
-            let textBytes = Data(chapter.title.utf8)
+            // Clamp to the 16-bit length prefix on a Character boundary so a
+            // pathologically long heading can never trap the UInt16 conversion.
+            let textBytes = Self.clampedUTF8(chapter.title, maxBytes: Int(UInt16.max))
             var sampleWriter = BinaryWriter(capacity: 2 + textBytes.count + 32)
             sampleWriter.writeUInt16(UInt16(textBytes.count))
             sampleWriter.writeData(textBytes)
@@ -135,6 +137,21 @@ public struct MP4TextTrackBuilder: Sendable {
         }
         let chapAtom = atomBuilder.buildAtom(type: "chap", data: chapPayload.data)
         return atomBuilder.buildContainerAtom(type: "tref", children: [chapAtom])
+    }
+
+    /// UTF-8 bytes of `string`, truncated on a Character boundary so the result is
+    /// at most `maxBytes` (never splitting a multi-byte scalar).
+    static func clampedUTF8(_ string: String, maxBytes: Int) -> Data {
+        let full = Data(string.utf8)
+        guard full.count > maxBytes else { return full }
+        var bytes = Data()
+        bytes.reserveCapacity(maxBytes)
+        for character in string {
+            let chunk = Data(String(character).utf8)
+            if bytes.count + chunk.count > maxBytes { break }
+            bytes.append(chunk)
+        }
+        return bytes
     }
 }
 
