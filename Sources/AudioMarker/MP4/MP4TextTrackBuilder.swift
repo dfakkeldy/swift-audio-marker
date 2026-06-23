@@ -14,7 +14,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import Foundation
 
 /// Builds a QuickTime chapter text track (`trak` atom) for MP4/M4A files.
@@ -110,8 +109,13 @@ public struct MP4TextTrackBuilder: Sendable {
             sampleCount: chapters.count)
         let mdia = atomBuilder.buildContainerAtom(type: "mdia", children: [mdhd, hdlr, minf])
 
+        // Build the edit list (edts → elst) mapping the whole media onto the track
+        // timeline. AVFoundation requires an edit list on a chapter track to surface
+        // it through its chapter API.
+        let edts = buildEdts(movieDuration: movieDuration)
+
         // Build trak.
-        let trak = atomBuilder.buildContainerAtom(type: "trak", children: [tkhd, mdia])
+        let trak = atomBuilder.buildContainerAtom(type: "trak", children: [tkhd, edts, mdia])
 
         // Find stco entry offsets within trak data.
         let stcoEntryOffsets = findStcoEntryOffsets(in: trak, entryCount: chapters.count)
@@ -160,6 +164,20 @@ extension MP4TextTrackBuilder {
         payload.writeUInt32(0)
         payload.writeUInt32(0)
         return atomBuilder.buildAtom(type: "tkhd", data: payload.data)
+    }
+
+    /// Builds an `edts → elst` edit list: one entry spanning the whole movie at
+    /// rate 1.0 (media time 0). AVFoundation only surfaces a chapter track that
+    /// carries an edit list.
+    private func buildEdts(movieDuration: UInt64) -> Data {
+        var elstPayload = BinaryWriter(capacity: 20)
+        elstPayload.writeUInt32(0)  // version + flags
+        elstPayload.writeUInt32(1)  // entry count
+        elstPayload.writeUInt32(UInt32(clamping: movieDuration))  // segment duration (movie timescale)
+        elstPayload.writeUInt32(0)  // media time
+        elstPayload.writeUInt32(0x0001_0000)  // media rate 1.0
+        let elst = atomBuilder.buildAtom(type: "elst", data: elstPayload.data)
+        return atomBuilder.buildContainerAtom(type: "edts", children: [elst])
     }
 
     /// Writes a 3x3 identity matrix in fixed-point 16.16 / 2.30 format.
@@ -240,7 +258,21 @@ extension MP4TextTrackBuilder {
         gminPayload.writeUInt16(0)  // balance
         gminPayload.writeUInt16(0)  // reserved
         let gmin = atomBuilder.buildAtom(type: "gmin", data: gminPayload.data)
-        return atomBuilder.buildContainerAtom(type: "gmhd", children: [gmin])
+        // QuickTime Text Media Information atom: type 'text' + a 36-byte identity
+        // matrix. AVFoundation requires this inside `gmhd` to recognize the track as
+        // a text/chapter track; without it `availableChapterLocales` is empty.
+        var textMatrix = BinaryWriter(capacity: 36)
+        textMatrix.writeUInt32(0x0001_0000)
+        textMatrix.writeUInt32(0)
+        textMatrix.writeUInt32(0)
+        textMatrix.writeUInt32(0)
+        textMatrix.writeUInt32(0x0001_0000)
+        textMatrix.writeUInt32(0)
+        textMatrix.writeUInt32(0)
+        textMatrix.writeUInt32(0)
+        textMatrix.writeUInt32(0x4000_0000)
+        let textInfo = atomBuilder.buildAtom(type: "text", data: textMatrix.data)
+        return atomBuilder.buildContainerAtom(type: "gmhd", children: [gmin, textInfo])
     }
 
     /// Builds a `dinf → dref → url` for self-contained data.
@@ -283,34 +315,28 @@ extension MP4TextTrackBuilder {
             type: "stbl", children: [stsd, stts, stsc, stsz, stco])
     }
 
-    /// Builds a minimal `stsd` with a complete QuickTime text sample description.
+    /// Builds the `stsd` with a known-good QuickTime `text` sample description.
+    ///
+    /// The exact byte layout matters: a chapter track is only surfaced by
+    /// AVFoundation when its text sample description carries `displayFlags = 1` and
+    /// a trailing `ftab` font table. This is the same fixed description QuickTime and
+    /// ffmpeg emit for chapter tracks; it does not vary per chapter, so it is encoded
+    /// verbatim. Payload = version/flags(4) + entry_count(4) + the 59-byte `text`
+    /// sample entry (size + 'text' + reserved/data-ref + displayFlags=1 + … + `ftab`).
     private func buildStsd() -> Data {
-        // Complete QuickTime text sample description (59 bytes):
-        // size(4) + format(4) + reserved(6) + data_ref_index(2)
-        // + displayFlags(4) + textJustification(4) + bgColor(6)
-        // + defaultTextBox(8) + reserved(8) + fontNumber(2) + fontFace(2)
-        // + reserved(1) + fontSize(2) + fgColor(6)
-        var textDesc = BinaryWriter(capacity: 59)
-        textDesc.writeUInt32(59)  // size of this description
-        textDesc.writeLatin1String("text")  // format
-        textDesc.writeRepeating(0x00, count: 6)  // reserved
-        textDesc.writeUInt16(1)  // data reference index
-        textDesc.writeUInt32(0)  // displayFlags
-        textDesc.writeUInt32(1)  // textJustification: center
-        textDesc.writeRepeating(0x00, count: 6)  // background color (black)
-        textDesc.writeRepeating(0x00, count: 8)  // default text box
-        textDesc.writeRepeating(0x00, count: 8)  // reserved
-        textDesc.writeUInt16(0)  // font number
-        textDesc.writeUInt16(0)  // font face
-        textDesc.writeUInt8(0)  // reserved
-        textDesc.writeUInt16(12)  // font size
-        textDesc.writeRepeating(0xFF, count: 6)  // foreground color (white)
-
-        var stsdPayload = BinaryWriter(capacity: 8 + textDesc.count)
-        stsdPayload.writeUInt32(0)  // version + flags
-        stsdPayload.writeUInt32(1)  // entry count
-        stsdPayload.writeData(textDesc.data)
-        return atomBuilder.buildAtom(type: "stsd", data: stsdPayload.data)
+        // version/flags(4) + entry_count(4) + 59-byte `text` sample entry. The entry
+        // is: size + 'text' + reserved(6) + data_ref(2) + displayFlags(=1) +
+        // textJustification + bgColor + defaultTextBox + font fields + trailing `ftab`
+        // font table. Encoded verbatim because the layout is fixed for chapter tracks.
+        let payload: [UInt8] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3b,
+            0x74, 0x65, 0x78, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0d, 0x66, 0x74,
+            0x61, 0x62, 0x00, 0x01, 0x00, 0x01, 0x00,
+        ]
+        return atomBuilder.buildAtom(type: "stsd", data: Data(payload))
     }
 
     /// Builds an `stts` atom from run-length encoded durations.

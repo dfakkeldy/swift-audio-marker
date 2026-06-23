@@ -14,7 +14,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import Foundation
 import Testing
 
@@ -55,7 +54,7 @@ struct MP4WriterTests {
         info.chapters = ChapterList([
             Chapter(start: .zero, title: "Intro"),
             Chapter(start: .seconds(30.0), title: "Main"),
-            Chapter(start: .seconds(60.0), title: "Outro")
+            Chapter(start: .seconds(60.0), title: "Outro"),
         ])
 
         try writer.write(info, to: url)
@@ -68,6 +67,31 @@ struct MP4WriterTests {
         #expect(readBack.chapters[0].start.timeInterval == 0.0)
         #expect(readBack.chapters[1].start.timeInterval == 30.0)
         #expect(readBack.chapters[2].start.timeInterval == 60.0)
+    }
+
+    /// Regression guard: the chapter text track must be well-formed enough for
+    /// AVFoundation (Apple Books/iOS) to surface it — that requires an `edts/elst`
+    /// edit list, a `gmhd` carrying a `text` (Text Media Information) atom, and a
+    /// text `stsd` with a trailing `ftab` font table. Asserted at the byte level
+    /// because the package's own reader does not expose these structures.
+    @Test("Chapter text track carries edit list and ftab font table")
+    func chapterTrackIsAVFoundationReadable() throws {
+        let url = try createTestMP4WithMdat()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        var info = AudioFileInfo()
+        info.chapters = ChapterList([
+            Chapter(start: .zero, title: "Intro"),
+            Chapter(start: .seconds(30.0), title: "Main"),
+        ])
+        try writer.write(info, to: url)
+        let bytes = try Data(contentsOf: url)
+
+        // Edit list maps the media onto the track timeline.
+        #expect(bytes.range(of: Data("edts".utf8)) != nil)
+        #expect(bytes.range(of: Data("elst".utf8)) != nil)
+        // The text sample description carries an ftab font table.
+        #expect(bytes.range(of: Data("ftab".utf8)) != nil)
     }
 
     @Test("Write artwork then read back preserves image data")
@@ -166,7 +190,7 @@ struct MP4WriterTests {
         info.chapters = ChapterList([
             Chapter(start: .zero, title: "Intro"),
             Chapter(start: .seconds(30.0), title: "Main"),
-            Chapter(start: .seconds(60.0), title: "Outro")
+            Chapter(start: .seconds(60.0), title: "Outro"),
         ])
 
         try writer.write(info, to: url)
@@ -192,7 +216,7 @@ struct MP4WriterTests {
         var info = AudioFileInfo()
         info.chapters = ChapterList([
             Chapter(start: .zero, title: "Old Chapter 1"),
-            Chapter(start: .seconds(30.0), title: "Old Chapter 2")
+            Chapter(start: .seconds(30.0), title: "Old Chapter 2"),
         ])
         try writer.write(info, to: url)
 
@@ -200,7 +224,7 @@ struct MP4WriterTests {
         info.chapters = ChapterList([
             Chapter(start: .zero, title: "New Chapter 1"),
             Chapter(start: .seconds(20.0), title: "New Chapter 2"),
-            Chapter(start: .seconds(40.0), title: "New Chapter 3")
+            Chapter(start: .seconds(40.0), title: "New Chapter 3"),
         ])
         try writer.write(info, to: url)
 
@@ -224,7 +248,7 @@ struct MP4WriterTests {
         var info = AudioFileInfo()
         info.chapters = ChapterList([
             Chapter(start: .zero, title: "First"),
-            Chapter(start: .seconds(30.0), title: "Second")
+            Chapter(start: .seconds(30.0), title: "Second"),
         ])
 
         try writer.write(info, to: url)
@@ -368,7 +392,7 @@ extension MP4WriterTests {
             Chapter(
                 start: .seconds(30.0), title: "Main",
                 url: URL(string: "https://example.com/main")),
-            Chapter(start: .seconds(60.0), title: "Outro")
+            Chapter(start: .seconds(60.0), title: "Outro"),
         ])
 
         try writer.write(info, to: url)
@@ -398,7 +422,7 @@ extension MP4WriterTests {
                 artwork: Artwork(data: jpegData, format: .jpeg)),
             Chapter(
                 start: .seconds(30.0), title: "With Art 2",
-                artwork: Artwork(data: jpegData, format: .jpeg))
+                artwork: Artwork(data: jpegData, format: .jpeg)),
         ])
 
         try writer.write(info, to: url)
@@ -425,7 +449,7 @@ extension MP4WriterTests {
             Chapter(
                 start: .seconds(30.0), title: "Main",
                 url: URL(string: "https://example.com/2"),
-                artwork: Artwork(data: jpegData, format: .jpeg))
+                artwork: Artwork(data: jpegData, format: .jpeg)),
         ])
 
         try writer.write(info, to: url)
@@ -536,7 +560,7 @@ extension MP4WriterTests {
         var info = AudioFileInfo()
         info.chapters = ChapterList([
             Chapter(start: .zero, title: "New Ch1"),
-            Chapter(start: .seconds(30.0), title: "New Ch2")
+            Chapter(start: .seconds(30.0), title: "New Ch2"),
         ])
 
         try writer.write(info, to: url)
