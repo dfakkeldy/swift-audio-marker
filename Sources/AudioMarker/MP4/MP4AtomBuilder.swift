@@ -14,7 +14,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import Foundation
 
 /// Builds raw MP4/ISOBMFF atom data from structured values.
@@ -93,10 +92,16 @@ public struct MP4AtomBuilder: Sendable {
     // MARK: - Meta Atom
 
     /// Builds a meta atom (container with 4-byte version/flags prefix).
-    /// - Parameter children: Child atom data to include.
+    ///
+    /// The atom always leads with an iTunes metadata `hdlr` (`mdir`/`appl`). An
+    /// `ilst` is only recognized as iTunes metadata when its parent `meta` carries
+    /// this handler — ffmpeg, AVFoundation, iTunes and most taggers silently ignore
+    /// the entire `ilst` (title/artist/cover…) without it.
+    /// - Parameter children: Child atom data to include (e.g. the `ilst`).
     /// - Returns: Complete meta atom bytes.
     public func buildMetaAtom(children: [Data]) -> Data {
-        var bodySize = 4  // version/flags prefix
+        let hdlr = buildITunesMetadataHandler()
+        var bodySize = 4 + hdlr.count  // version/flags prefix + handler
         for child in children {
             bodySize += child.count
         }
@@ -104,9 +109,27 @@ public struct MP4AtomBuilder: Sendable {
         writer.writeUInt32(UInt32(8 + bodySize))
         writer.writeLatin1String("meta")
         writer.writeUInt32(0)  // version + flags
+        writer.writeData(hdlr)
         for child in children {
             writer.writeData(child)
         }
         return writer.data
+    }
+
+    /// Builds the iTunes metadata handler atom (`hdlr` with handler type `mdir`).
+    ///
+    /// Layout (full box): version/flags(4) + pre_defined(4) + handler_type `mdir`
+    /// + reserved[0] `appl` (Apple's conventional manufacturer) + reserved[1..2]
+    /// + empty null-terminated name.
+    private func buildITunesMetadataHandler() -> Data {
+        var payload = BinaryWriter(capacity: 25)
+        payload.writeUInt32(0)  // version + flags
+        payload.writeUInt32(0)  // pre_defined
+        payload.writeLatin1String("mdir")  // handler_type
+        payload.writeLatin1String("appl")  // reserved[0] (manufacturer)
+        payload.writeUInt32(0)  // reserved[1]
+        payload.writeUInt32(0)  // reserved[2]
+        payload.writeUInt8(0)  // name: empty, null-terminated
+        return buildAtom(type: "hdlr", data: payload.data)
     }
 }

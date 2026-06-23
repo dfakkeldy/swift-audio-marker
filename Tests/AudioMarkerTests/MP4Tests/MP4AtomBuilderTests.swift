@@ -14,7 +14,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 import Foundation
 import Testing
 
@@ -93,19 +92,27 @@ struct MP4AtomBuilderTests {
 
     // MARK: - Meta Atom
 
-    @Test("Builds meta atom with version/flags prefix")
+    @Test("Builds meta atom with version/flags prefix and iTunes mdir handler")
     func buildMetaAtom() {
         let ilst = builder.buildContainerAtom(type: "ilst", children: [])
         let meta = builder.buildMetaAtom(children: [ilst])
 
-        // Size: 8 (header) + 4 (version/flags) + 8 (ilst) = 20.
-        #expect(meta.count == 20)
+        // Size: 8 (header) + 4 (version/flags) + 33 (hdlr 'mdir') + 8 (ilst) = 53.
+        #expect(meta.count == 53)
         #expect(String(data: meta[4..<8], encoding: .isoLatin1) == "meta")
         // Version/flags at offset 8 should be 0.
         #expect(meta[8] == 0x00)
         #expect(meta[9] == 0x00)
         #expect(meta[10] == 0x00)
         #expect(meta[11] == 0x00)
+        // The meta box must lead with an hdlr of handler type 'mdir' (offset 12 is
+        // the hdlr atom: size(4) + 'hdlr'(4) + version/flags(4) + pre_defined(4) +
+        // handler_type at offset 12+16 = 28).
+        #expect(String(data: meta[16..<20], encoding: .isoLatin1) == "hdlr")
+        #expect(String(data: meta[28..<32], encoding: .isoLatin1) == "mdir")
+        // The ilst follows the handler (hdlr spans [12, 45); the 8-byte ilst's type
+        // sits at [49, 53)).
+        #expect(String(data: meta[49..<53], encoding: .isoLatin1) == "ilst")
     }
 
     // MARK: - Round-Trip
